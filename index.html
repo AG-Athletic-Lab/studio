@@ -392,7 +392,8 @@
   async function ntActiver() {
     var p = await Notification.requestPermission();
     if (p !== 'granted') throw new Error(p === 'denied' ? 'Notifications refusées : autorisez-les dans les réglages du téléphone.' : 'Autorisation non donnée.');
-    var reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+    var reg = await navigator.serviceWorker.register('sw.js');
+    await Promise.race([navigator.serviceWorker.ready, new Promise(function (_, ko) { setTimeout(function () { ko(new Error('Le téléphone ne répond pas : fermez l’appli, rouvrez-la et réessayez.')); }, 15000); })]);
     var info = await ntPost({ action: 'pushInfo' }); if (!info.ok) throw new Error(info.error || 'Serveur indisponible.');
     var sub = await reg.pushManager.getSubscription();
     if (sub) { var k = sub.options && sub.options.applicationServerKey; if (k && btoa(String.fromCharCode.apply(null, new Uint8Array(k))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') !== info.cle) { await sub.unsubscribe(); sub = null; } }
@@ -407,7 +408,7 @@
       ? '<b>Notifications du gérant</b><br>Nouvelles réservations, cours collectifs confirmés et résumé du matin (séances du jour, carnets presque finis, échéances).'
       : '<b>Rappels sur votre téléphone</b><br>Un rappel la veille de vos séances et un message quand votre carnet arrive à sa fin.';
     if (!ntOK()) {
-      if (ntIos() && !ntSeul()) { b.innerHTML = t + '<br><span style="color:var(--muted)">Ajoutez d’abord cette page à votre écran d’accueil (Partager puis « Sur l’écran d’accueil »), puis ouvrez-la depuis l’icône.</span>'; b.classList.remove('hidden'); }
+      if (ntIos() && !ntSeul()) { b.innerHTML = t + '<br><span style="color:var(--muted)">Sur iPhone, les notifications ne marchent que depuis l’icône : ouvrez ce lien dans Safari, touchez Partager puis « Sur l’écran d’accueil », puis ouvrez l’appli depuis l’icône.</span>'; b.classList.remove('hidden'); }
       else if (GERANT) { b.innerHTML = t + '<br>Ce navigateur ne gère pas les notifications.'; b.classList.remove('hidden'); }
       return;
     }
@@ -418,6 +419,7 @@
     b.classList.remove('hidden');
   }
   async function ntClic(oui) {
+    var bt = document.querySelector('.ntb'); if (bt) { bt.disabled = true; bt.textContent = oui ? 'Activation…' : 'Désactivation…'; }
     try { if (oui) { await ntActiver(); await ntAfficher('Une notification de test vient de partir.'); } else { await ntCouper(); await ntAfficher('Notifications désactivées.'); } }
     catch (e) { await ntAfficher(e && e.message ? e.message : String(e)); }
   }
