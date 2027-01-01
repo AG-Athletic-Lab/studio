@@ -72,6 +72,9 @@
   .info { margin-top:14px; padding:12px 14px; border:1px solid var(--line); background:#0F0D0E; border-radius:4px; font-size:13.5px; line-height:1.5; }
   .alerte { margin-top:14px; padding:12px 14px; border:1px solid #9A5A12; background:#2A1F12; border-radius:4px; font-size:13.5px; line-height:1.5; }
   #installer { position:relative; padding-right:34px; margin-bottom:14px; }
+  .ntb { background:none; border:1px solid var(--line); color:var(--fg); border-radius:4px; padding:7px 12px; font-size:13px; font-family:inherit; }
+  .ntb.on { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  #ecranGerant { position:fixed; inset:0; z-index:50; background:var(--bg); overflow:auto; }
   #installer .x { position:absolute; top:6px; right:8px; background:none; border:0; color:var(--muted); font-size:18px; padding:4px 6px; }
 </style>
 </head>
@@ -83,6 +86,7 @@
 
   <div id="compte" class="compte hidden"></div>
   <div id="installer" class="info hidden"></div>
+  <div id="rappels" class="info hidden" style="margin-bottom:14px"></div>
 
   <button class="lienTarifs hidden" id="btnTarifs" onclick="basculerTarifs()">Voir les tarifs</button>
   <div id="tarifs" class="tarifs hidden"></div>
@@ -371,6 +375,60 @@
         : 'Ouvrez le menu du navigateur (⋮) puis « Ajouter à l’écran d’accueil » ou « Installer ». L’icône Studio ouvrira directement votre espace.');
     b.classList.remove('hidden');
   })();
+  /* ---------- Notifications (rappels) ---------- */
+  var GERANT = String(_q.get('gerant') || '').replace(/[^A-Za-z0-9]/g, '');
+  var URL_GERANT = 'https://script.google.com/macros/s/AKfycbyyI517pFr8_PMZ_HsjfxgFzIsMj_cElbKm5aspJjGaoW5WZFBB6mJsQV3QFWdxjQDP/exec?espace=gerant';
+  function ntOK() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && location.protocol === 'https:'; }
+  function ntIos() { return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function ntSeul() { return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone; }
+  function ntQui() { return GERANT ? { gerant: GERANT } : { code: CODE }; }
+  function ntPost(o) {
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign(o, ntQui())) })
+      .then(function (r) { return r.json(); });
+  }
+  function ntCle(s) { var t = atob((s + '==='.slice((s.length + 3) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(t, function (c) { return c.charCodeAt(0); }); }
+  function ntAppareil() { var u = navigator.userAgent; return (/iphone/i.test(u) ? 'iPhone' : /ipad/i.test(u) ? 'iPad' : /android/i.test(u) ? 'Android' : /mac/i.test(u) ? 'Mac' : /windows/i.test(u) ? 'PC' : 'Appareil'); }
+  async function ntSub() { try { var r = await navigator.serviceWorker.getRegistration(); return r ? await r.pushManager.getSubscription() : null; } catch (e) { return null; } }
+  async function ntActiver() {
+    var p = await Notification.requestPermission();
+    if (p !== 'granted') throw new Error(p === 'denied' ? 'Notifications refusées : autorisez-les dans les réglages du téléphone.' : 'Autorisation non donnée.');
+    var reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+    var info = await ntPost({ action: 'pushInfo' }); if (!info.ok) throw new Error(info.error || 'Serveur indisponible.');
+    var sub = await reg.pushManager.getSubscription();
+    if (sub) { var k = sub.options && sub.options.applicationServerKey; if (k && btoa(String.fromCharCode.apply(null, new Uint8Array(k))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') !== info.cle) { await sub.unsubscribe(); sub = null; } }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: ntCle(info.cle) });
+    var r = await ntPost({ action: 'pushSub', sub: sub.toJSON(), appareil: ntAppareil() }); if (!r.ok) throw new Error(r.error || 'Enregistrement impossible.');
+    await ntPost({ action: 'pushTest' });
+  }
+  async function ntCouper() { var s = await ntSub(); if (s) { try { await ntPost({ action: 'pushUnsub', endpoint: s.endpoint }); } catch (e) {} await s.unsubscribe(); } }
+  async function ntAfficher(msg) {
+    var b = document.getElementById(GERANT ? 'ntGerant' : 'rappels'); if (!b) return;
+    var t = GERANT
+      ? '<b>Notifications du gérant</b><br>Nouvelles réservations, cours collectifs confirmés et résumé du matin (séances du jour, carnets presque finis, échéances).'
+      : '<b>Rappels sur votre téléphone</b><br>Un rappel la veille de vos séances et un message quand votre carnet arrive à sa fin.';
+    if (!ntOK()) {
+      if (ntIos() && !ntSeul()) { b.innerHTML = t + '<br><span style="color:var(--muted)">Ajoutez d’abord cette page à votre écran d’accueil (Partager puis « Sur l’écran d’accueil »), puis ouvrez-la depuis l’icône.</span>'; b.classList.remove('hidden'); }
+      else if (GERANT) { b.innerHTML = t + '<br>Ce navigateur ne gère pas les notifications.'; b.classList.remove('hidden'); }
+      return;
+    }
+    var actif = !!(await ntSub()) && Notification.permission === 'granted';
+    b.innerHTML = t + (msg ? '<br><span style="color:var(--muted)">' + esc(msg) + '</span>' : '') + '<div style="margin-top:10px">' + (actif
+      ? '<span style="color:var(--muted)">Activées sur ce téléphone.</span> <button class="ntb" onclick="ntClic(false)">Désactiver</button>'
+      : '<button class="ntb on" onclick="ntClic(true)">Activer</button>') + '</div>';
+    b.classList.remove('hidden');
+  }
+  async function ntClic(oui) {
+    try { if (oui) { await ntActiver(); await ntAfficher('Une notification de test vient de partir.'); } else { await ntCouper(); await ntAfficher('Notifications désactivées.'); } }
+    catch (e) { await ntAfficher(e && e.message ? e.message : String(e)); }
+  }
+  if (GERANT) {
+    var g = document.createElement('div'); g.id = 'ecranGerant';
+    g.innerHTML = '<div class="wrap" style="padding-top:60px"><h1>Espace gérant</h1><p class="sub">Studio AG Athletic Lab</p>' +
+      '<div id="ntGerant" class="info hidden"></div>' +
+      '<a class="btn" style="display:block;text-align:center;text-decoration:none;margin-top:18px" href="' + URL_GERANT + '">Ouvrir l’espace gérant</a></div>';
+    document.body.appendChild(g);
+    ntAfficher();
+  } else if (CODE) { ntAfficher(); }
   function fermerInstaller() { document.getElementById('installer').classList.add('hidden'); try { localStorage.setItem('studio_install_vu', '1'); } catch (e) {} }
 </script>
 </body>
